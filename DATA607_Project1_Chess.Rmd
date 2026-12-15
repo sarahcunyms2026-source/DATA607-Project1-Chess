@@ -1,0 +1,145 @@
+---
+title: "DATA 607 - Project 1: Chess Tournament Data"
+subtitle: "DATA 607 · CUNY SPS · Fall 2026 · Prof. Darwhin Gomez"
+author: "Sarah Abdelrahman"
+date: "2026-10-27"
+output:
+  html_document:
+    toc: true
+    toc_depth: 3
+    toc_float: true
+    theme: cosmo
+  pdf_document:
+    toc: true
+    toc_depth: '3'
+---
+
+## Goal
+
+Turn the chess tournament text file into a CSV with each player's name, state, total points, pre-tournament rating, and the average pre-tournament rating of the opponents they played. Byes and unplayed rounds are excluded from the average.
+
+## 1. Read the file
+
+`tournamentinfo.txt` must be in the same folder as this `.Rmd`.
+
+```{r read}
+lines <- readLines("tournamentinfo.txt", warn = FALSE)
+head(lines, 10)
+```
+
+## 2. Locate player rows
+
+Each player takes two lines. The first starts with the pair number; the second holds the state and rating.
+
+```{r locate}
+player_rows <- grep("^[[:space:]]*[0-9]+[[:space:]]*\\|", lines)
+length(player_rows)
+```
+
+## 3. Extract player fields
+
+Lines are split on `|`. The pre-rating is the first number after `R:` (a provisional suffix like `P17` is dropped).
+
+```{r extract}
+split_fields <- function(x) trimws(strsplit(x, "\\|")[[1]])
+
+get_pre_rating <- function(x) {
+  as.integer(regmatches(x, regexec("R:[[:space:]]*([0-9]+)", x))[[1]][2])
+}
+
+n <- length(player_rows)
+players <- data.frame(player_number = integer(n), player_name = character(n),
+                      state = character(n), total_points = numeric(n),
+                      pre_rating = integer(n))
+round_entries <- vector("list", n)
+
+for (i in seq_len(n)) {
+  top    <- split_fields(lines[player_rows[i]])
+  bottom <- split_fields(lines[player_rows[i] + 1])
+  players[i, ] <- list(as.integer(top[1]), top[2], bottom[1],
+                       as.numeric(top[3]), get_pre_rating(bottom[2]))
+  round_entries[[i]] <- top[4:10]
+}
+
+head(players)
+```
+
+## 4. Find opponents
+
+`W 39` means the opponent was player 39. Rounds with no number (`B`, `H`, `U`, `X`) are skipped.
+
+```{r opponents}
+opponent_numbers <- lapply(round_entries, function(e) {
+  as.integer(regmatches(e, regexpr("[0-9]+", e)))
+})
+opponent_numbers[[1]]  # Gary Hua
+```
+
+## 5. Average opponent rating
+
+```{r average}
+avg_opponent_rating <- vapply(opponent_numbers, function(nums) {
+  mean(players$pre_rating[match(nums, players$player_number)])
+}, numeric(1))
+
+avg_opponent_rating[1]  # 1605.29, matches the assignment example
+```
+
+## 6. Final table
+
+```{r final}
+final_data <- data.frame(
+  "Player Name"                 = players$player_name,
+  "State"                       = players$state,
+  "Total Points"                = players$total_points,
+  "Pre-Rating"                  = players$pre_rating,
+  "Average Opponent Pre-Rating" = round(avg_opponent_rating),
+  check.names = FALSE
+)
+head(final_data, 10)
+```
+
+## 7. Validation
+
+**Structure.** 64 players, no missing values, points between 0 and 7.
+
+```{r check-structure}
+stopifnot(nrow(final_data) == 64, !anyNA(final_data),
+          all(final_data$`Total Points` >= 0 & final_data$`Total Points` <= 7))
+table(final_data$State)
+```
+
+**Points.** Recomputing each total from the round codes (W/X/B = 1, D/H = 0.5, L/U = 0) should reproduce the Total column.
+
+```{r check-points}
+pts <- c(W = 1, X = 1, B = 1, D = 0.5, H = 0.5, L = 0, U = 0)
+recomputed <- vapply(round_entries, function(e) sum(pts[substr(e, 1, 1)], na.rm = TRUE), numeric(1))
+all(recomputed == players$total_points)
+```
+
+**Pairings.** If A played B in a round, B's row should list A in the same round.
+
+```{r check-pairings}
+pairings <- do.call(rbind, lapply(seq_len(n), function(i) {
+  data.frame(player = players$player_number[i], round = 1:7,
+             opponent = suppressWarnings(as.integer(sub("^[A-Z] *", "", round_entries[[i]]))))
+}))
+pairings <- na.omit(pairings)
+matched <- merge(pairings, pairings, by.x = c("player", "round", "opponent"),
+                 by.y = c("opponent", "round", "player"))
+nrow(matched) == nrow(pairings)
+```
+
+**Spot check.** Ashwin Balaji (player 62) played one game, against player 55 (rated 1186).
+
+```{r check-spot}
+final_data[62, ]
+```
+
+*Note:* R's `round()` rounds .5 to the nearest even number, so 1313.5 becomes 1314 and 1248.5 becomes 1248.
+
+## 8. Save
+
+```{r save}
+write.csv(final_data, "chess_tournament_clean.csv", row.names = FALSE)
+```
